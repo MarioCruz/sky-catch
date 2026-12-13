@@ -167,3 +167,7 @@ rise for a catch, a fall for a miss, noise for a bomb.
 ## Credits
 
 By Mario Cruz (Mario the Maker).
+
+## License
+
+[MIT](LICENSE).
