@@ -170,4 +170,9 @@ By Mario Cruz (Mario the Maker).
 
 ## License
 
-[MIT](LICENSE).
+The code, music and game graphics are under the [MIT license](LICENSE).
+
+The Mario the Maker logo is **not** covered by that license. This means
+`src/logo.png` and the logo as it appears in the built files in `dist/`. It
+is © Mario Cruz, all rights reserved. If you publish your own version of the
+game, replace `src/logo.png` with your own picture and rebuild.
