@@ -8,9 +8,9 @@ grass and catch them. Leave the bombs alone.
 
 ![Title screen](screenshots/title.png)
 
-| | |
-|---|---|
-| ![An apple falling](screenshots/play.png) | ![A star falling](screenshots/star.png) |
+| | | |
+|---|---|---|
+| ![The boot logo](screenshots/logo.png) | ![An apple falling](screenshots/play.png) | ![A star falling](screenshots/star.png) |
 
 ## How to play
 
@@ -18,10 +18,23 @@ grass and catch them. Leave the bombs alone.
 - Miss an apple, star or gem and you lose a heart.
 - **Bombs:** let them fall. A bomb in the basket flashes the sky and costs a
   heart.
-- Everything falls faster as you score, and the music speeds up every eight
-  catches.
+- Every five catches is a new level, up to level 9: gravity gets stronger
+  and the music speeds up.
 - You have three hearts. The best score is kept until the Atari is switched
   off.
+
+### How things fall
+
+- Everything accelerates as it falls, up to a top speed.
+- **Apples** drop straight. **Stars** are light: they fall slowly and sway
+  from side to side. **Gems** start fast. **Bombs** appear close to the
+  basket, so you have to get out of the way.
+- A new item appears a fair distance from the basket: far enough that you
+  must move, near enough that you can get there.
+- The kinds are dealt from a shuffled bag of eight (four apples, two stars,
+  a gem and a bomb), so the mix stays even and bombs never come twice in a
+  row. From level 5 the bag holds two bombs, which can come together only
+  as the last two items of a bag.
 
 ### Controls
 
@@ -85,13 +98,16 @@ make dist     # copy the built files to dist/
 | `src/atari.cfg` | Linker layout: where code, sprites, characters, picture and screen live in memory |
 | `src/logo.png` | The Mario the Maker logo shown before the title |
 | `src/xexboot.s` | Boot loader for the disk image: reads the `.xex` sector by sector and runs it |
-| `tools/png2gr8.py` | Converts a PNG to a 320×192 one-bit Atari picture |
+| `tools/png2gr8.py` | Converts a PNG to a full-screen Atari picture: 320×192 one-bit, or 160×192 in four colours |
 | `tools/xex2atr.py` | Writes the boot loader and the `.xex` into a bootable `.atr` |
 
 ## How it works
 
-- **Logo.** The game opens on the logo as a hi-res picture (ANTIC mode F,
-  320×192, one bit per pixel) for four seconds, or until fire.
+- **Logo.** The game opens on the logo for about four seconds, or until
+  fire. It is a four-colour picture (ANTIC mode E, 160×192): black, one
+  colour for the gear, and white (with grey to smooth the edges) for the
+  lettering and tools in the middle. The gear's colour changes six times
+  a second; the middle stays white.
 - **Scenery.** The playfield is 20 rows of four-colour character graphics
   (ANTIC mode 4). The OS character set is copied to RAM and nine characters
   are redrawn as stars, a moon, grass and soil. The stars twinkle by swapping

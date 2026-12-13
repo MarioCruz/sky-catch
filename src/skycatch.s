@@ -3,8 +3,19 @@
 ; Apples, stars and gems drop from the sky. Slide the basket along the
 ; grass to catch them: apple 1 point, star 2, gem 5. Miss one and you
 ; lose a heart. Do NOT catch the bombs: a bomb in the basket also costs a
-; heart. Everything falls faster, and the music speeds up, as you score.
-; Three hearts; the best score is kept until the Atari is switched off.
+; heart. Every five catches is a new level: gravity gets stronger and the
+; music speeds up. Three hearts; the best score is kept until the Atari
+; is switched off.
+;
+; How things fall:
+;   - Everything accelerates as it falls (gravity), up to a top speed.
+;   - Apples drop straight. Stars are light: they fall slowly and sway
+;     from side to side. Gems start fast. Bombs aim near the basket.
+;   - A new item appears a fair distance from the basket: far enough that
+;     you must move, near enough that you can get there.
+;   - The kinds come from a shuffled bag of eight (4 apples, 2 stars, a
+;     gem, a bomb), so the mix is even and bombs do not come twice running
+;     (from level 5 the bag has two bombs; they can only meet at its end).
 ;
 ; Controls: a joystick in either port (left, right, fire).
 ;
@@ -12,8 +23,11 @@
 ; Run:    make run    (atari800; see the Makefile for the keys)
 ;
 ; How the screen is made:
-;   - Logo splash: src/logo.png as a 320x192 hi-res picture (ANTIC mode F),
-;     converted by tools/png2gr8.py.
+;   - Logo splash: src/logo.png as a 160x192 four-colour picture (ANTIC
+;     mode E), converted by tools/png2gr8.py: black, one colour for the
+;     gear, and white (with grey to smooth its edges) for the lettering
+;     and tools in the middle. The gear's colour changes a few times a
+;     second; the middle stays white.
 ;   - Game: a text line for the score, then 20 rows of 4-colour character
 ;     graphics (ANTIC mode 4) with our own characters for stars, moon,
 ;     grass and soil, and two text lines in the middle for messages.
@@ -99,13 +113,24 @@ PADMIN  = XMIN
 PADMAX  = 208 - PADW
 PADSTEP = 3             ; basket speed, per frame
 
-SPEED0  = $00C0         ; first item: 0.75 rows per frame
-SPEEDUP = $000C         ; added after every catch
-SPEEDHI = 2             ; top speed: 2 rows per frame
+XLO     = 56            ; new items appear between these
+XHI     = 184
+GRAV0   = 3             ; gravity at level 1: rows/256 per frame, per frame
+VMAX    = 3             ; top fall speed, rows per frame
+CATCHES = 5             ; catches per level
+LEVELHI = 8             ; last level (shown as 9)
+BOMBLVL = 4             ; from this level the bag holds two bombs
+NEARLVL = 5             ; from this level items appear nearer the basket
+HOLD    = 12            ; frames between one item and the next
+MSGTIME = 70            ; frames the "LEVEL" message stays up
+LOGOTIME = 250          ; frames the logo stays up (about four seconds)
+HUESTEP = 10            ; frames between the logo's colour changes
+LEVELAT = 12            ; where the digit is in that message
 LIVES0  = 3
 TEMPO0  = 12            ; music: frames per step at the start
 TEMPOHI = 7             ; and at its fastest
-BOMB    = 3             ; item type of the bomb
+STAR    = 1             ; item types that get special treatment
+BOMB    = 3
 
 ; --- colours ------------------------------------------------------------
 WHITE   = $0E
@@ -125,12 +150,24 @@ dliidx: .res 1          ; which row's interrupt comes next
 flash:  .res 1          ; non-zero: sky colour override
 flasht: .res 1          ; frames of flash left
 twk:    .res 1          ; star twinkle phase
+hue:    .res 1          ; logo: the gear's colour now ($10, $20 ... $F0)
+huet:   .res 1          ; logo: frames until the next colour
 px:     .res 1          ; item position
 py:     .res 1
 pyf:    .res 1          ; fraction of py
 oldy:   .res 1          ; where the item was last drawn
-dx:     .res 1          ; sideways drift: 0, 1 or $FF (-1)
-speed:  .res 2          ; fall speed: fraction, whole rows
+vy:     .res 2          ; fall speed: fraction, whole rows
+grav:   .res 1          ; added to vy every frame
+basex:  .res 1          ; the item's x before any sway
+swayon: .res 1          ; non-zero: this item sways
+phase:  .res 1          ; where it is in its sway
+hold:   .res 1          ; frames until the next item appears
+level:  .res 1          ; 0 = level 1
+catches:.res 1          ; catches so far in this level
+bagmask:.res 1          ; which of the bag's eight slots are used up
+msgt:   .res 1          ; frames until the level message is cleared
+tmp:    .res 1
+tmp2:   .res 1
 padx:   .res 1          ; basket position
 lives:  .res 1
 score:  .res 4          ; four decimal digits, thousands first
@@ -138,7 +175,6 @@ hi:     .res 4          ; best score
 itype:  .res 1          ; 0 apple, 1 star, 2 gem, 3 bomb
 ishape: .res 1          ; itype * 16: offset of its shapes
 iend:   .res 1          ; ishape + 8
-caught8:.res 1          ; catches since the music last sped up
 tempo:  .res 1          ; music: frames per step
 tick:   .res 1          ; frames until the next step
 mpos:   .res 1          ; melody: position in the track,
@@ -269,20 +305,26 @@ start:
         sta oldy
         jsr showhud
 
-        lda #<splash            ; the logo: white paper, black ink
+        lda #<splash            ; the logo, on black
         sta SDLSTL
         lda #>splash
         sta SDLSTL+1
         lda #$22
         sta SDMCTL
         lda #$00
-        sta COLOR2
-        lda #WHITE
-        sta COLOR1
         sta COLOR4
+        lda #$06                ; the middle: white, with grey edges
+        sta COLOR1
+        lda #WHITE
+        sta COLOR2
+        lda #$80                ; the gear's first colour: blue
+        sta hue
+        jsr logocolour
+        lda #HUESTEP
+        sta huet
         lda #2
         sta state
-        lda #240                ; for four seconds, or until fire
+        lda #LOGOTIME           ; until time is up, or fire
         sta wait
 
         ldy #<vbi               ; run vbi once per frame
@@ -333,13 +375,29 @@ vbi:
         lda #0
         sta flash
 
-@state: lda state
+@state: lda msgt                ; take the level message down again
+        beq @which
+        dec msgt
+        bne @which
+        jsr clearmsg
+@which: lda state
         beq waiting
         cmp #1
         bne logo
         jmp playing
 
-logo:   dec wait                ; logo: move on when time is up or on fire
+logo:   dec huet                ; logo: on to the next colour now and then
+        bne @time
+        lda #HUESTEP
+        sta huet
+        clc
+        lda hue
+        adc #$10
+        bne @hue                ; skip $00, which is grey
+        lda #$10
+@hue:   sta hue
+        jsr logocolour
+@time:  dec wait                ; move on when time is up, or on fire
         beq @go
         lda STRIG0
         and STRIG1
@@ -383,40 +441,56 @@ playing:
 @setr:  sta padx
 @moved: jsr placebasket
 
-        lda P1PL                ; did the item touch the basket while the
+        lda hold                ; a short gap before the next item
+        beq @live
+        sta HITCLR
+        dec hold
+        jmp XITVBV
+
+@live:  lda P1PL                ; did the item touch the basket while the
         sta HITCLR              ; last frame was drawn?
         and #$0C
         beq @fall
         jsr caught
-        jmp @after
+        jmp XITVBV
 
-@fall:  lda px                  ; drift sideways, bounce off the walls
-        clc
-        adc dx
-        sta px
-        cmp #XMIN+1
-        bcs @xlow
-        lda #1
-        sta dx
-@xlow:  lda px
-        cmp #XMAX
-        bcc @xhigh
-        lda #$FF
-        sta dx
-@xhigh:
-        clc                     ; fall: py.pyf += speed
+@fall:  clc                     ; gravity: vy += grav, up to VMAX
+        lda vy
+        adc grav
+        sta vy
+        bcc @top
+        inc vy+1
+@top:   lda vy+1
+        cmp #VMAX
+        bcc @move
+        lda #VMAX
+        sta vy+1
+        lda #0
+        sta vy
+@move:  clc                     ; fall: py.pyf += vy
         lda pyf
-        adc speed
+        adc vy
         sta pyf
         lda py
-        adc speed+1
+        adc vy+1
         sta py
         cmp #YMISS
-        bcc draw
+        bcc @sway
         jsr missed
-@after: lda state               ; game over: the item is gone
-        bne draw
         jmp XITVBV
+
+@sway:  lda swayon              ; a swaying item drifts either side of
+        beq draw                ; where it started
+        inc phase
+        lda phase
+        lsr a
+        lsr a
+        and #15
+        tax
+        clc
+        lda basex
+        adc swaytab,x
+        sta px
 
 draw:   jsr erase
         ldx py
@@ -446,6 +520,13 @@ draw:   jsr erase
 @out:   jmp XITVBV
 
 ; ---------------------------------------------------------------------
+; The logo's gear takes the colour in hue.
+logocolour:
+        lda hue
+        ora #$08
+        sta COLOR0
+        rts
+
 ; Wipe the item from where it was last drawn.
 erase:
         ldx oldy
@@ -467,14 +548,19 @@ placebasket:
         sta HPOSP3
         rts
 
-; A new item at the top: random kind, random place, random drift.
+; Get the next item ready: its kind, how it falls, and where it appears.
+; It stays hidden for HOLD frames first.
 spawn:
-        lda RANDOM
-        and #7
-        tax
-        lda kinds,x
-        sta itype
-        tax
+        jsr erase
+        lda #0
+        sta HPOSP0
+        sta HPOSP1
+        sta vy+1
+        sta pyf
+
+        jsr pick                ; its kind, from the bag
+        ldx itype
+        txa
         asl a
         asl a
         asl a
@@ -487,22 +573,146 @@ spawn:
         sta PCOLR1
         lda detcol,x
         sta PCOLR0
+        lda startv,x            ; how fast it starts
+        sta vy
+        lda sways,x
+        sta swayon
+
+        clc                     ; gravity grows with the level;
+        lda #GRAV0
+        adc level
+        cpx #STAR
+        bne @grav
+        clc                     ; a star feels half of it
+        adc #1
+        lsr a
+@grav:  sta grav
+
+        ; Where: a random distance to the left or right of the spot the
+        ; basket would have to be to catch it. If that is off the field,
+        ; try the other side.
+        clc
+        lda padx
+        adc #PADW/2 - 4
+        sta tmp
+        lda RANDOM              ; a bomb: within 15 of the basket
+        and #15
+        cpx #BOMB
+        beq @dist
+        lda RANDOM              ; anything else: 12..75 away,
+        and #63
+        ldy level
+        cpy #NEARLVL
+        bcc @far
+        and #31                 ; or 12..43 once things fall fast
+@far:   clc
+        adc #12
+@dist:  sta tmp2
 
         lda RANDOM
-        and #$7F
-        clc
-        adc #60                 ; 60..187
+        bmi @left
+        clc                     ; to the right...
+        lda tmp
+        adc tmp2
+        bcs @rleft
+        cmp #XHI+1
+        bcc @place
+@rleft: sec                     ; ...no room: to the left
+        lda tmp
+        sbc tmp2
+        bcc @lo
+        cmp #XLO
+        bcs @place
+@lo:    lda #XLO
+        bne @place
+@left:  sec                     ; to the left...
+        lda tmp
+        sbc tmp2
+        bcc @lright
+        cmp #XLO
+        bcs @place
+@lright:clc                     ; ...no room: to the right
+        lda tmp
+        adc tmp2
+        bcs @hi
+        cmp #XHI+1
+        bcc @place
+@hi:    lda #XHI
+@place: cmp #XHI+1              ; (a tiny step left from the far right
+        bcc @set                ; edge can still be past XHI)
+        lda #XHI
+@set:   sta basex
         sta px
-        lda RANDOM
-        and #3
-        tax
-        lda drift,x
-        sta dx
+
         lda #YTOP
         sta py
-        lda #0
-        sta pyf
+        lda RANDOM              ; a swaying item starts anywhere in its sway
+        sta phase
+        lda #HOLD
+        sta hold
         rts
+
+; Choose the next item's kind into itype. The kinds are drawn from a bag
+; of eight slots without putting them back, so every eight items are 4
+; apples, 2 stars, a gem and a bomb in a random order. A bomb is skipped
+; if the item before it was a bomb, when anything else is left.
+pick:
+        lda bagmask             ; bag empty: refill it
+        cmp #$FF
+        bne @draw
+        lda #0
+        sta bagmask
+@draw:  lda RANDOM              ; a random slot, then the next free one
+        and #7
+        tax
+@scan:  lda bits,x
+        and bagmask
+        beq @free
+        inx
+        txa
+        and #7
+        tax
+        jmp @scan
+@free:  jsr slotkind
+        cmp #BOMB
+        bne @take
+        ldy itype               ; the item before
+        cpy #BOMB
+        bne @take
+        stx tmp                 ; two bombs running: look for another slot
+        ldy #7
+@other: inx
+        txa
+        and #7
+        tax
+        lda bits,x
+        and bagmask
+        bne @next
+        jsr slotkind
+        cmp #BOMB
+        bne @take
+@next:  dey
+        bne @other
+        ldx tmp                 ; only bombs left
+        lda #BOMB
+@take:  sta itype
+        lda bits,x
+        ora bagmask
+        sta bagmask
+        rts
+
+; The kind in bag slot X. From level BOMBLVL slot 0 is a second bomb.
+slotkind:
+        lda kinds,x
+        cpx #0
+        bne @done
+        pha
+        lda level
+        cmp #BOMBLVL
+        pla
+        bcc @done
+        lda #BOMB
+@done:  rts
 
 ; The item is in the basket.
 caught:
@@ -522,34 +732,28 @@ caught:
         dey
         bne @point
 
-        clc                     ; fall faster
-        lda speed
-        adc #<SPEEDUP
-        sta speed
-        lda speed+1
-        adc #>SPEEDUP
-        sta speed+1
-        cmp #SPEEDHI
-        bcc @music
-        lda #SPEEDHI            ; hold at top speed
-        sta speed+1
-        lda #0
-        sta speed
-
-@music: inc caught8             ; every 8 catches the music speeds up
-        lda caught8
-        cmp #8
+        jsr showhud
+        inc catches             ; every CATCHES catches: the next level
+        lda catches
+        cmp #CATCHES
         bcc @sound
         lda #0
-        sta caught8
-        lda tempo
+        sta catches
+        lda level
+        cmp #LEVELHI
+        bcs @sound
+        inc level
+        lda tempo               ; and faster music
         cmp #TEMPOHI+1
-        bcc @sound
+        bcc @level
         dec tempo
+@level: jsr showlevel
+        ldx #SFXLEVEL
+        jsr playsfx
+        jmp spawn
 
 @sound: ldx #SFXCATCH
         jsr playsfx
-        jsr showhud
         jmp spawn
 
 ; The item reached the ground. Letting a bomb go is the right thing.
@@ -575,6 +779,7 @@ hurt:
         sta HPOSP0
         sta HPOSP1
         sta state
+        sta msgt
         lda #45                 ; ignore fire for 3/4 second
         sta wait
         ldx #39
@@ -628,22 +833,47 @@ newgame:
 @blank: sta MSG,x
         dex
         bpl @blank
-        sta caught8
+        sta catches
+        sta level
+        sta bagmask
+        lda #BOMB               ; so the first item is not a bomb
+        sta itype
         lda #LIVES0
         sta lives
-        lda #<SPEED0
-        sta speed
-        lda #>SPEED0
-        sta speed+1
         lda #TEMPO0
         sta tempo
         jsr showhud
+        jsr showlevel
         jsr spawn
         sta HITCLR
         ldx #SFXSTART
         jsr playsfx
         lda #1
         sta state
+        rts
+
+; Put "LEVEL n" on the big message line for a moment.
+showlevel:
+        ldx #19
+@char:  lda leveltext,x
+        sta MSG,x
+        dex
+        bpl @char
+        clc
+        lda level
+        adc #$D1                ; digit character for level + 1
+        sta MSG+LEVELAT
+        lda #MSGTIME
+        sta msgt
+        rts
+
+; Blank the big message line.
+clearmsg:
+        lda #0
+        ldx #19
+@char:  sta MSG,x
+        dex
+        bpl @char
         rts
 
 ; Write score, best score and hearts into the top line.
@@ -869,6 +1099,8 @@ SFXOVER  = * - sfxtab
         .byte $50, $04, $A8, 40         ; long fall
 SFXSTART = * - sfxtab
         .byte $80, $F8, $A8, 10         ; rise
+SFXLEVEL = * - sfxtab
+        .byte $A0, $F9, $A8, 20         ; long rise
 
 ; The falling items: 8 rows of body, then 8 rows of detail.
 items:
@@ -931,11 +1163,16 @@ items:
         .byte %00100000
         .byte 0,0,0,0
 
-kinds:  .byte 0, 0, 0, 0, 1, 1, 2, 3   ; a random 0..7 picks from these
+kinds:  .byte 0, 0, 0, 0, 1, 1, 2, 3   ; the bag: one kind per slot
+bits:   .byte 1, 2, 4, 8, 16, 32, 64, 128
 points: .byte 1, 2, 5, 0
+startv: .byte $40, $20, $C0, $60       ; starting speed, rows/256 per frame
+sways:  .byte 0, 1, 0, 0               ; only the star sways
 bodycol:.byte $46, $1C, $58, $08       ; red, yellow, pink, grey
 detcol: .byte $C8, WHITE, WHITE, $2A   ; green, white, white, orange
-drift:  .byte 0, 1, $FF, 0
+; A sway: 16 steps of a wave, 8 either side (negative numbers as $100-n).
+swaytab:.byte 0, 3, 6, 7, 8, 7, 6, 3
+        .byte 0, $FD, $FA, $F9, $F8, $F9, $FA, $FD
 
 ; The basket: six rows, left half and right half.
 basketl:.byte %11111111
@@ -1111,17 +1348,17 @@ dlist:  .byte $70,$70,$70       ; 24 blank lines (top of every screen)
         .addr dlist
         .assert SKYROWS = 1 + 9 + 2 + 10, error, "one sky colour per interrupt"
 
-; Logo display list: 192 rows of hi-res picture. The picture address is
-; loaded again after row 100, where the picture crosses a 4K boundary
+; Logo display list: 192 rows of four-colour picture. The picture address
+; is loaded again after row 100, where the picture crosses a 4K boundary
 ; (see atari.cfg).
 SPLIT   = 100
 splash: .byte $70,$70,$70
-        .byte $4F
+        .byte $4E               ; mode E + picture address
         .addr picture
-        .res  SPLIT-1, $0F
-        .byte $4F
+        .res  SPLIT-1, $0E
+        .byte $4E
         .addr picture + SPLIT*40
-        .res  192-SPLIT-1, $0F
+        .res  192-SPLIT-1, $0E
         .byte $41
         .addr splash
 
@@ -1145,6 +1382,10 @@ title:  scr "     SKY CATCH      ", $00
         scr " PRESS FIRE TO PLAY ", $40
         .assert * - title = 40, error, "messages are 2 x 20 characters"
 
+leveltext:
+        scr "      LEVEL 1       ", $C0
+        .assert * - leveltext = 20, error, "messages are 20 characters"
+
 gameover:
         scr "     GAME OVER      ", $00
         scr " PRESS FIRE TO PLAY ", $40
@@ -1154,6 +1395,6 @@ gameover:
 
         .segment "BITMAP"
 picture:
-        .incbin "logo.gr8"
+        .incbin "logo.gr15"
         .assert * - picture = 192*40, error, "picture must be 7680 bytes"
         .assert * <= SCREEN, lderror, "picture runs into the screen memory"

@@ -18,13 +18,15 @@ PILLOW_PYTHON ?= uv run --quiet --with pillow python3
 
 all: build/skycatch.xex build/skycatch.atr
 
-# The logo: PNG -> 320x192 one-bit Atari bitmap (and a preview PNG).
-# --invert: set bits are the white paper, clear bits the black ink.
-build/logo.gr8: src/logo.png tools/png2gr8.py
+# The logo: PNG -> 160x192 four-colour Atari bitmap (and a preview PNG).
+# --badge=0.31: what lies within 0.31 of the picture's width from its
+# centre (the lettering and tools) is kept apart from the gear around it,
+# so the game can colour the two separately.
+build/logo.gr15: src/logo.png tools/png2gr8.py
 	@mkdir -p build
-	$(PILLOW_PYTHON) tools/png2gr8.py --invert $< $@ build/logo-preview.png
+	$(PILLOW_PYTHON) tools/png2gr8.py --badge=0.31 $< $@ build/logo-preview.png
 
-build/skycatch.xex: src/skycatch.s src/atari.cfg build/logo.gr8
+build/skycatch.xex: src/skycatch.s src/atari.cfg build/logo.gr15
 	@mkdir -p build
 	cl65 -t atari -C src/atari.cfg --bin-include-dir build \
 	    -l build/skycatch.lst -o $@ $<
